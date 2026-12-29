@@ -1,60 +1,79 @@
-"""Shyam Jewellers live bhav (tamara computer par chale)
-Ek vaar:  pip install playwright   ane   playwright install chromium
-Chalavo:  python shyam_jewellers.py     pachhi kholo http://localhost:8000
+"""Shyam Jewellers live bhav. Koi install ni jarur nathi.
+Chalavo: python shyam_jewellers.py   pachhi kholo http://localhost:8000
 """
-import json, os, re, threading, time
+import json, os, threading, time, urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-BANSHREE = "https://www.banshreebullion.com/"
-JKSONS = "https://jksons.in/"
-DATA = {"mcx": [], "mcx_at": 0, "khapat": [], "bill": [], "spot": None, "inr": None, "khapat_at": 0, "bill_at": 0}
-NUM = re.compile(r"^\d[\d,]*(\.\d+)?$")
+FEED = "https://bcast.{}:7768/VOTSBroadcastStreaming/Services/xml/GetLiveRateByTemplateID/{}"
+BANSHREE = FEED.format("banshreebullion.com", "banshree")
+JKSONS = FEED.format("jksons.in", "jksons")
+DATA = {"mcx": [], "mcx_at": 0, "khapat": [], "khapat_at": 0, "bill": [], "bill_at": 0, "spot": None, "inr": None}
 
-def tokens(text):
-    return [t.strip() for t in re.split(r"[\n\t|]+", text) if t.strip()]
-
-def numbers_after(tok, i, limit=4):
-    out = []
-    for t in tok[i + 1:]:
-        if t == "-":
-            out.append(None)
-        elif NUM.match(t):
-            out.append(float(t.replace(",", "")))
-        else:
-            break
-        if len(out) == limit:
-            break
+def feed_rows(text):
+    """Darek line: ID, naam, kharid, vechan, uncho, nicho (tab thi alag)"""
+    out = {}
+    for line in text.splitlines():
+        p = [x.strip() for x in line.split("\t") if x.strip()]
+        if len(p) >= 4:
+            out[p[1].upper()] = p[2:]
     return out
 
-def parse_banshree(text):
-    tok, rows, spot, inr = tokens(text), [], None, None
-    for i, t in enumerate(tok):
-        u, n = t.upper(), numbers_after(tok, i)
-        if not n:
-            continue
-        if u in ("GOLD COSTING", "GOLD FUTURE") and len(n) >= 2:
-            name = "ગોલ્ડ કોસ્ટિંગ" if u.endswith("COSTING") else "ગોલ્ડ ફ્યુચર"
-            rows.append({"name": name, "buy": n[0], "sell": n[1],
-                         "low": n[2] if len(n) > 2 else None, "high": n[3] if len(n) > 3 else None})
-        elif u == "GOLD SPOT":
-            spot = n[0]
-        elif u.startswith("INR"):
-            inr = n[0]
-    return rows, spot, inr
+def num(v):
+    try:
+        return float(v)
+    except ValueError:
+        return None
 
-def parse_retail(text):
-    found = {}
-    for kind, price in re.findall(r"(IMP|LOCAL)\s+RETAIL(?:\s*\([^)]*\))?[\s|\-]*(\d{5,7})", text, re.I):
-        found.setdefault(kind.upper(), float(price))
-    names = {"IMP": "ગોલ્ડ 999 ઈમ્પોર્ટેડ (અંદાજિત)", "LOCAL": "ગોલ્ડ 999 લોકલ (અંદાજિત)"}
-    return [{"name": names[k], "buy": None, "sell": v} for k, v in found.items()]
+def row(name, v, range_=False):
+    r = {"name": name, "buy": num(v[0]), "sell": num(v[1])}
+    if range_ and len(v) >= 4:
+        r["high"], r["low"] = num(v[2]), num(v[3])
+    return r if r["sell"] is not None else None
 
-def parse_jksons(text):
-    found = {}
-    for city, price in re.findall(r"GLD\s*999\s+IMP\s+(AMD|RJT)\s+T\s*\+\s*1[\s|\-]*(\d{5,7})", text, re.I):
-        found.setdefault(city.upper(), float(price))
-    names = {"AMD": "ગોલ્ડ 999 અમદાવાદ (T+1)", "RJT": "ગોલ્ડ 999 રાજકોટ (T+1)"}
-    return [{"name": names[c], "buy": None, "sell": v} for c, v in found.items()]
+def pick(feed, wanted, range_=False):
+    found = []
+    for start, label in wanted:
+        for key, v in feed.items():
+            if key.startswith(start):  # "2-JAN" jevi tarikh pachhal hoy to pan chale
+                r = row(label, v, range_)
+                if r:
+                    found.append(r)
+                break
+    return found
+
+def read_banshree(text):
+    f = feed_rows(text)
+    mcx = pick(f, [("GOLD COSTING", "ગોલ્ડ કોસ્ટિંગ"), ("GOLD FUTURE", "ગોલ્ડ ફ્યુચર")], True)
+    khapat = pick(f, [("GOLD 999 IMP RETAIL", "ગોલ્ડ 999 ઈમ્પોર્ટેડ (અંદાજિત)"),
+                      ("GOLD 999 LOCAL RETAIL", "ગોલ્ડ 999 લોકલ (અંદાજિત)")])
+    spot = next((num(v[1]) for k, v in f.items() if k == "GOLD SPOT"), None)
+    inr = next((num(v[1]) for k, v in f.items() if k.startswith("INR")), None)
+    out = {"spot": spot, "inr": inr}
+    if mcx:
+        out.update(mcx=mcx, mcx_at=time.time())
+    if khapat:
+        out.update(khapat=khapat, khapat_at=time.time())
+    return out
+
+def read_jksons(text):
+    bill = pick(feed_rows(text), [("GLD 999 IMP AMD", "ગોલ્ડ 999 અમદાવાદ (T+1)"),
+                                  ("GLD 999 IMP RJT", "ગોલ્ડ 999 રાજકોટ (T+1)")])
+    for r in bill:
+        r["buy"] = None  # JK Sons site fakt ek rate batave chhe
+    return {"bill": bill, "bill_at": time.time()} if bill else {}
+
+def poll(url, reader):
+    logged = 0
+    while True:
+        try:
+            req = urllib.request.Request(url + "?_=%d" % (time.time() * 1000), headers={"User-Agent": "Mozilla/5.0"})
+            with urllib.request.urlopen(req, timeout=5) as res:
+                DATA.update(reader(res.read().decode("utf-8", "replace")))
+        except Exception as e:
+            if time.time() - logged > 60:
+                logged = time.time()
+                print("Error:", url, e)
+        time.sleep(1)
 
 PORT = int(os.environ.get("PORT", 8000))
 HOST = "0.0.0.0" if "PORT" in os.environ else "127.0.0.1"
@@ -101,8 +120,13 @@ function cell(k,v){if(v==null)return '–';
 function table(id,rows,at,now){
  let h='<table><tr><th>વિગત<th>ખરીદ<th>વેચાણ</tr>';
  for(const r of rows){h+=`<tr><td>${esc(r.name)}${r.low?`<small>નીચો ${r.low} / ઊંચો ${r.high}</small>`:''}<td>${cell(id+r.name+'b',r.buy)}<td>${cell(id+r.name+'s',r.sell)}</tr>`}
+ try{ // chhello bhav browser ma yaad rakho
+  if(rows.length)localStorage.setItem(id,JSON.stringify({rows,at}));
+  else{const l=JSON.parse(localStorage.getItem(id));if(l){rows=l.rows;at=l.at;
+   h='<table><tr><th>વિગત<th>ખરીદ<th>વેચાણ</tr>';for(const r of rows)h+=`<tr><td>${esc(r.name)}<td>${r.buy?.toLocaleString('en-IN')??'–'}<td>${r.sell.toLocaleString('en-IN')}</tr>`}}
+ }catch(e){}
  const stale=now-at>20;
- document.getElementById(id).innerHTML=rows.length?h+'</table>'+(stale?'<small>⚠ ભાવ જૂનો છે, ડીલ પહેલાં ફોન કરો</small>':''):'ભાવ મળ્યો નથી';
+ document.getElementById(id).innerHTML=rows.length?h+'</table>'+(stale?'<small>⚠ '+new Date(at*1000).toLocaleTimeString('en-IN')+' નો જૂનો ભાવ છે, ડીલ પહેલાં ફોન કરો</small>':''):'ભાવ લોડ થાય છે…';
 }
 async function tick(){
  try{const d=await (await fetch('/data')).json();
@@ -128,46 +152,10 @@ class Handler(BaseHTTPRequestHandler):
         pass
 
 def main():
-    from playwright.sync_api import sync_playwright
-    server = ThreadingHTTPServer((HOST, PORT), Handler)
-    threading.Thread(target=server.serve_forever, daemon=True).start()
+    for url, reader in ((BANSHREE, read_banshree), (JKSONS, read_jksons)):
+        threading.Thread(target=poll, args=(url, reader), daemon=True).start()
     print("Port:", PORT)
-    with sync_playwright() as p:
-        browser = p.chromium.launch(args=["--disable-dev-shm-usage", "--no-sandbox"])
-        pages = {u: browser.new_page() for u in (BANSHREE, JKSONS)}
-        for page in pages.values():  # memory bachavva
-            page.route("**/*", lambda r: r.abort() if r.request.resource_type in ("image", "media", "font") else r.continue_())
-        for page in pages.values():  # animation bandh, CPU bachavva
-            page.emulate_media(reduced_motion="reduce")
-            page.add_init_script("document.addEventListener('DOMContentLoaded',()=>{const s=document.createElement('style');s.textContent='*{animation:none!important;transition:none!important}';document.head.appendChild(s);document.querySelectorAll('marquee').forEach(m=>m.remove())})")
-        loaded = {u: 0 for u in pages}
-        while True:
-            for url, page in pages.items():
-                try:
-                    if time.time() - loaded[url] > 300:  # 5 minute e reload
-                        page.goto(url, timeout=30000)
-                        loaded[url] = time.time()
-                        page.wait_for_timeout(4000)
-                    text = page.inner_text("body")
-                    if url == BANSHREE:
-                        rows, spot, inr = parse_banshree(text)
-                        if rows:
-                            rows = list({r["name"]: r for r in reversed(rows)}.values())[::-1]  # ek row ek j vaar
-                            DATA.update(mcx=rows, spot=spot, inr=inr, mcx_at=time.time())
-                        retail = parse_retail(text)
-                        if retail:
-                            DATA.update(khapat=retail, khapat_at=time.time())
-                    else:
-                        rows = parse_jksons(text)
-                        if rows:
-                            DATA.update(bill=rows, bill_at=time.time())
-                        elif time.time() - loaded.get("log", 0) > 120:  # JK Sons check karva
-                            loaded["log"] = time.time()
-                            print("JKSONS TEXT:", " / ".join(tokens(text))[:1500])
-                except Exception as e:
-                    print("Error:", url, e)
-                    loaded[url] = 0
-            time.sleep(1)
+    ThreadingHTTPServer((HOST, PORT), Handler).serve_forever()
 
 if __name__ == "__main__":
     main()
