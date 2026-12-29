@@ -6,8 +6,8 @@ import base64, json, os, re, threading, time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 BANSHREE = "https://www.banshreebullion.com/"
-JKSONS = "https://jksons.in/LiveRates.html"
-DATA = {"khapat": [], "bill": [], "spot": None, "inr": None, "khapat_at": 0, "bill_at": 0}
+JKSONS = "https://jksons.in/"
+DATA = {"mcx": [], "mcx_at": 0, "khapat": [], "bill": [], "spot": None, "inr": None, "khapat_at": 0, "bill_at": 0}
 NUM = re.compile(r"^\d[\d,]*(\.\d+)?$")
 
 def tokens(text):
@@ -42,16 +42,19 @@ def parse_banshree(text):
             inr = n[0]
     return rows, spot, inr
 
+def parse_retail(text):
+    found = {}
+    for kind, price in re.findall(r"(IMP|LOCAL)\s+RETAIL(?:\s*\([^)]*\))?[\s|\-]*(\d{5,7})", text, re.I):
+        found.setdefault(kind.upper(), float(price))
+    names = {"IMP": "ગોલ્ડ 999 ઈમ્પોર્ટેડ (અંદાજિત)", "LOCAL": "ગોલ્ડ 999 લોકલ (અંદાજિત)"}
+    return [{"name": names[k], "buy": None, "sell": v} for k, v in found.items()]
+
 def parse_jksons(text):
-    tok, rows = tokens(text), []
-    for i, t in enumerate(tok):
-        if "GOLD" not in t.upper():
-            continue
-        price = [x for x in numbers_after(tok, i) if x and x > 50000]
-        if price:  # be bhav hoy to: buy, sell
-            rows.append({"name": t, "buy": price[0] if len(price) > 1 else None,
-                         "sell": price[1] if len(price) > 1 else price[0]})
-    return rows[:6]
+    found = {}
+    for city, price in re.findall(r"GLD\s*999\s+IMP\s+(AMD|RJT)\s+T\s*\+\s*1[\s|\-]*(\d{5,7})", text, re.I):
+        found.setdefault(city.upper(), float(price))
+    names = {"AMD": "ગોલ્ડ 999 અમદાવાદ (T+1)", "RJT": "ગોલ્ડ 999 રાજકોટ (T+1)"}
+    return [{"name": names[c], "buy": None, "sell": v} for c, v in found.items()]
 
 PASSWORD = os.environ.get("SITE_PASSWORD", "")
 PORT = int(os.environ.get("PORT", 8000))
@@ -87,6 +90,7 @@ small{display:block;opacity:.75}
 <a href="tel:+919427439154">શૈલેષભાઈ 9427439154</a>
 <a href="tel:+919427439149">હસાભાઈ 9427439149</a></div>
 <div class="spot"><div>ગોલ્ડ સ્પોટ ($) <b id="spot">–</b></div><div>USD/INR <b id="inr">–</b></div></div>
+<h2>MCX ભાવ</h2><div id="mcx">લોડ થાય છે…</div>
 <h2>ખપાવના ભાવ</h2><div id="khapat">લોડ થાય છે…</div>
 <h2>બિલના ભાવ</h2><div id="bill">લોડ થાય છે…</div>
 </main><script>
@@ -103,9 +107,9 @@ function table(id,rows,at,now){
 }
 async function tick(){
  try{const d=await (await fetch('/data')).json();
-  table('khapat',d.khapat,d.khapat_at,d.now);table('bill',d.bill,d.bill_at,d.now);
+  table('mcx',d.mcx,d.mcx_at,d.now);table('khapat',d.khapat,d.khapat_at,d.now);table('bill',d.bill,d.bill_at,d.now);
   spot.textContent=d.spot??'–';inr.textContent=d.inr??'–';
- }catch(e){khapat.textContent=bill.textContent='સર્વર બંધ છે'}
+ }catch(e){mcx.textContent=khapat.textContent=bill.textContent='સર્વર બંધ છે'}
  setTimeout(tick,2000)}
 tick();
 </script></html>"""
@@ -154,11 +158,18 @@ def main():
                     if url == BANSHREE:
                         rows, spot, inr = parse_banshree(text)
                         if rows:
-                            DATA.update(khapat=rows, spot=spot, inr=inr, khapat_at=time.time())
+                            rows = list({r["name"]: r for r in reversed(rows)}.values())[::-1]  # ek row ek j vaar
+                            DATA.update(mcx=rows, spot=spot, inr=inr, mcx_at=time.time())
+                        retail = parse_retail(text)
+                        if retail:
+                            DATA.update(khapat=retail, khapat_at=time.time())
                     else:
                         rows = parse_jksons(text)
                         if rows:
                             DATA.update(bill=rows, bill_at=time.time())
+                        elif time.time() - loaded.get("log", 0) > 120:  # JK Sons check karva
+                            loaded["log"] = time.time()
+                            print("JKSONS TEXT:", " / ".join(tokens(text))[:1500])
                 except Exception as e:
                     print("Error:", url, e)
                     loaded[url] = 0
