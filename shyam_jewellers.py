@@ -2,7 +2,7 @@
 Ek vaar:  pip install playwright   ane   playwright install chromium
 Chalavo:  python shyam_jewellers.py     pachhi kholo http://localhost:8000
 """
-import base64, json, os, re, threading, time
+import json, os, re, threading, time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 BANSHREE = "https://www.banshreebullion.com/"
@@ -56,12 +56,11 @@ def parse_jksons(text):
     names = {"AMD": "ગોલ્ડ 999 અમદાવાદ (T+1)", "RJT": "ગોલ્ડ 999 રાજકોટ (T+1)"}
     return [{"name": names[c], "buy": None, "sell": v} for c, v in found.items()]
 
-PASSWORD = os.environ.get("SITE_PASSWORD", "")
 PORT = int(os.environ.get("PORT", 8000))
 HOST = "0.0.0.0" if "PORT" in os.environ else "127.0.0.1"
 
 PAGE = """<!doctype html><html lang="gu"><meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1"><title>Shyam Jewellers</title>
+<meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex"><title>Shyam Jewellers</title>
 <link href="https://fonts.googleapis.com/css2?family=Playfair+Display:ital,wght@1,700&family=Noto+Sans+Gujarati:wght@400;700&display=swap" rel="stylesheet">
 <style>
 body{margin:0;background:#fff;color:#2b1220;font-family:'Noto Sans Gujarati',sans-serif}
@@ -91,7 +90,7 @@ small{display:block;opacity:.75}
 <a href="tel:+919427439149">હસાભાઈ 9427439149</a></div>
 <div class="spot"><div>ગોલ્ડ સ્પોટ ($) <b id="spot">–</b></div><div>USD/INR <b id="inr">–</b></div></div>
 <h2>MCX ભાવ</h2><div id="mcx">લોડ થાય છે…</div>
-<h2>ખપાવના ભાવ</h2><div id="khapat">લોડ થાય છે…</div>
+<h2>ખપવાના ભાવ</h2><div id="khapat">લોડ થાય છે…</div>
 <h2>બિલના ભાવ</h2><div id="bill">લોડ થાય છે…</div>
 </main><script>
 const old={};
@@ -110,18 +109,12 @@ async function tick(){
   table('mcx',d.mcx,d.mcx_at,d.now);table('khapat',d.khapat,d.khapat_at,d.now);table('bill',d.bill,d.bill_at,d.now);
   spot.textContent=d.spot??'–';inr.textContent=d.inr??'–';
  }catch(e){mcx.textContent=khapat.textContent=bill.textContent='સર્વર બંધ છે'}
- setTimeout(tick,2000)}
+ setTimeout(tick,1000)}
 tick();
 </script></html>"""
 
 class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
-        key = base64.b64encode(f"shyam:{PASSWORD}".encode()).decode()
-        if PASSWORD and self.headers.get("Authorization") != "Basic " + key:
-            self.send_response(401)
-            self.send_header("WWW-Authenticate", 'Basic realm="Shyam"')
-            self.end_headers()
-            return
         if self.path == "/data":
             body, kind = json.dumps({**DATA, "now": time.time()}), "application/json"
         else:
@@ -138,14 +131,15 @@ def main():
     from playwright.sync_api import sync_playwright
     server = ThreadingHTTPServer((HOST, PORT), Handler)
     threading.Thread(target=server.serve_forever, daemon=True).start()
-    if HOST == "0.0.0.0" and not PASSWORD:
-        raise SystemExit("SITE_PASSWORD set karo")
     print("Port:", PORT)
     with sync_playwright() as p:
         browser = p.chromium.launch(args=["--disable-dev-shm-usage", "--no-sandbox"])
         pages = {u: browser.new_page() for u in (BANSHREE, JKSONS)}
         for page in pages.values():  # memory bachavva
             page.route("**/*", lambda r: r.abort() if r.request.resource_type in ("image", "media", "font") else r.continue_())
+        for page in pages.values():  # animation bandh, CPU bachavva
+            page.emulate_media(reduced_motion="reduce")
+            page.add_init_script("document.addEventListener('DOMContentLoaded',()=>{const s=document.createElement('style');s.textContent='*{animation:none!important;transition:none!important}';document.head.appendChild(s);document.querySelectorAll('marquee').forEach(m=>m.remove())})")
         loaded = {u: 0 for u in pages}
         while True:
             for url, page in pages.items():
@@ -173,7 +167,7 @@ def main():
                 except Exception as e:
                     print("Error:", url, e)
                     loaded[url] = 0
-            time.sleep(2)
+            time.sleep(1)
 
 if __name__ == "__main__":
     main()
